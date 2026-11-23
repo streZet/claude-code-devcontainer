@@ -1,7 +1,8 @@
 #!/bin/bash
-for dir in node_modules .next; do
-    if mountpoint -q "$dir" && [[ "$(stat -c %U "$dir")" != dev ]]; then
-        sudo chown dev:dev "$dir"
+findmnt -rn -o TARGET,SOURCE | while read -r target source; do
+    target="$(printf '%b' "$target")"
+    if [[ "$source" == *"/volumes/"*"/_data]" && "$(stat -c %U "$target")" != dev ]]; then
+        sudo chown dev:dev "$target"
     fi
 done
 
@@ -10,6 +11,11 @@ if [[ -n "$(mise ls --current 2> /dev/null)" ]]; then
     mise install || echo "Warning: mise install failed, continuing without project tools."
 else
     echo "No tool versions found (mise.toml/.tool-versions/.nvmrc/.java-version). Skipping."
+fi
+
+if mise tasks info devcontainer-setup > /dev/null 2>&1; then
+    echo "Running mise task devcontainer-setup..."
+    mise run devcontainer-setup || echo "Warning: devcontainer-setup failed, continuing."
 fi
 
 exec "$@"

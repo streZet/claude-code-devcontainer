@@ -169,6 +169,29 @@ mise use node@26 java@temurin-21
 | CI or other developers use nvm / `setup-node` | keep `.nvmrc` as well, `mise.toml` is read only by mise |
 | Personal, not committed settings | `mise.local.toml` (add to `.gitignore`) |
 
+### Setup task (dependencies on start)
+
+If the project's `mise.toml` defines a `devcontainer-setup` task, `devcontainer-init` runs it on every container start, after `mise install`. A failure prints a warning; the shell still starts.
+
+```toml
+[tasks.devcontainer-setup]
+run = "uv sync"
+```
+
+```
+container start ──► mise install ──► task devcontainer-setup defined?
+                                        ├─ yes ──► mise run devcontainer-setup
+                                        └─ no  ──► skip
+```
+
+- The task should be idempotent and fast when nothing changed (`uv sync`, `npm ci` with a cached `node_modules` volume).
+- A separate name is used so existing `setup` tasks are not run on start; use `depends = ["setup"]` to reuse one.
+- Keep dependency directories (`.venv`, `node_modules`) on a named volume, not on the bind-mounted workspace: on Windows/macOS the bind mount is slow and file locks are unreliable, so concurrent installs can leave packages incomplete.
+
+### Named volume ownership
+
+Docker creates a new named volume owned by `root`. On every start `devcontainer-init` gives `dev` ownership of the mount point of each named volume (from `docker-run`, `volume=` in [`.claude-code-devcontainer`](#project-config-claude-code-devcontainer)) that is not owned by `dev`. Bind mounts from the host are not touched.
+
 ### Notes
 
 - Without a version file the container works as before: base image only, no Node/Java.
@@ -300,7 +323,7 @@ ssh -T git@github.com
 5. With `--workspace <path>`, the host directory is mounted at `/home/dev/<basename>` and used as the container's `cwd`. The default container name is suffixed with the same basename so each project gets its own container.
 6. If the host has `CLAUDE_CODE_OAUTH_TOKEN` set, the script writes it to `~/.config/claude-devcontainer/<container>.token` and bind-mounts it as `/run/secrets/claude_token` (read-only). The wrapper exports it back to the env only inside the `claude` process. On every re-run of the script the file is overwritten with the current host value; a `UserPromptSubmit` hook (`/usr/local/bin/claude-token-check`, loaded via `--settings`) warns when the running `claude` uses an outdated token and needs a restart.
 7. When the container is created, `docker-run` adds named volumes for `node_modules` / `.next` (see [Build Caches](#build-caches)) and applies `<workspace>\.claude-code-devcontainer` (extra volumes, env vars, container port; see [Project Config](#project-config-claude-code-devcontainer)).
-8. The entrypoint `/usr/local/bin/devcontainer-init` gives `dev` ownership of the cache volumes (see [Build Caches](#build-caches)), runs `mise install` for the workspace (see [Project Tools](#project-tools-mise)) and then starts the shell.
+8. The entrypoint `/usr/local/bin/devcontainer-init` gives `dev` ownership of all named volumes (see [Named volume ownership](#named-volume-ownership)), runs `mise install` and the optional `devcontainer-setup` task for the workspace (see [Project Tools](#project-tools-mise)) and then starts the shell.
 9. The wrapper also self-heals `~/.claude.json` on each invocation, ensuring `hasCompletedOnboarding`, `lastOnboardingVersion`, and per-project `hasTrustDialogAccepted` are set.
 
 ## Related Projects
