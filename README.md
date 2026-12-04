@@ -105,6 +105,54 @@ Re-running the script for an existing container: a stopped container is started 
 ./docker-run.sh --recreate --workspace /path/to/your/workspace
 ```
 
+## Where to Configure What
+
+```
+Dockerfile.dev, rootfs/          this repo          ALL projects
+  apt packages, files/scripts in the image          applied: build ──► rebuild + --recreate
+
+.claude-code-devcontainer        project, NOT committed   ONE project, this machine
+  what only `docker run` can set:                   applied: container create ──► --recreate
+  host mounts, app port, secret / host-specific env
+
+mise.toml                        project, committed       ONE project, any machine
+  [tools]                     tool versions         applied: container start
+  [tasks.devcontainer-setup]  deps, apt packages    applied: container start
+  [env]                       non-secret env vars   applied: interactive shell
+
+host env CLAUDE_CODE_OAUTH_TOKEN                    ALL containers, Claude Code login
+```
+
+Rule of thumb: all projects → `Dockerfile.dev`; one project, shareable → `mise.toml`; one project, machine-specific or secret, or needs `docker run` → `.claude-code-devcontainer`.
+
+| Need | Place | Scope | Applied on | Apply a change |
+|------|-------|-------|------------|----------------|
+| apt package for all projects | `Dockerfile.dev` | all projects | build | rebuild + `--recreate` |
+| File or script in the container | `rootfs/` | all projects | build | rebuild + `--recreate` |
+| Language / tool version (Node, Java, Python) | `[tools]` in `mise.toml` | project | start | restart container |
+| Dependencies (`pip`, `uv sync`, `npm ci`) | `devcontainer-setup` task in `mise.toml` | project | start | restart container |
+| apt package for one project | `devcontainer-setup` task in `mise.toml` | project | start | restart container |
+| Env var for the project shell (not secret) | `[env]` in `mise.toml` | project | shell | new shell |
+| Secret / host-specific env var, host mount, app port | [`.claude-code-devcontainer`](#project-config-claude-code-devcontainer) (not committed) | project | create | `--recreate` |
+| Claude Code login | host `CLAUDE_CODE_OAUTH_TOKEN` | all projects | create, file refreshed on every run | restart `claude` |
+
+- "Restart container": exit the main shell (started by `docker run` / `docker start`) so the container stops, then run `docker-run` again. `docker exec` into a running container does not re-run the entrypoint.
+- `mise.toml` is committed with the project; `.claude-code-devcontainer` is not.
+
+### apt packages for one project
+
+There is no project key for apt packages; install them in the setup task (`dev` has passwordless sudo). The `dpkg -s` check skips `apt-get` when the packages are already installed:
+
+```toml
+[tasks.devcontainer-setup]
+run = """
+pkgs="xclip graphviz"
+dpkg -s $pkgs >/dev/null 2>&1 || { sudo apt-get update && sudo apt-get install -y $pkgs; }
+"""
+```
+
+The packages live in the container filesystem: they survive restarts and are reinstalled on the first start after `--recreate`.
+
 ## Volume Mounts
 
 | Host | Container | Description |
@@ -235,6 +283,31 @@ The file is for settings that only `docker run` can apply:
 | Host directory with keys/certificates | `volume=` |
 | Port the app listens on | `port=` |
 | Container-only env vars (`NODE_OPTIONS`, telemetry flags, ...) | `env=` |
+| Host secrets (API keys) | `env=NAME=${NAME}` |
+
+### Passing a host secret (e.g. `ANTHROPIC_API_KEY`)
+
+Keep the value on the host and reference it in the file, so the file holds no secret:
+
+```ini
+env=ANTHROPIC_API_KEY=${ANTHROPIC_API_KEY}
+```
+
+```
+host:  setx ANTHROPIC_API_KEY "sk-ant-..."   (open a new terminal)
+         │
+docker-run (container create): ${ANTHROPIC_API_KEY} ──► host value
+         │
+         ▼
+docker run -e "ANTHROPIC_API_KEY=sk-ant-..." ──► env of every process: bash, docker exec, python, claude
+```
+
+| Point | Fact |
+|-------|------|
+| When read | only on container create; a new value needs `--recreate` |
+| Host variable not set | the container gets an empty `ANTHROPIC_API_KEY=`, no error |
+| Visibility | plain text in `docker inspect` (unlike `CLAUDE_CODE_OAUTH_TOKEN`, mounted as a file at `/run/secrets/claude_token`) |
+| Claude Code | detects `ANTHROPIC_API_KEY` and asks "Do you want to use this API key?"; answer **No** to keep the subscription login (Yes bills Claude Code usage to the API key). The answer is stored in `~/.claude.json`, which is not mounted, so the question returns after `--recreate` |
 
 ### Why `port`
 
